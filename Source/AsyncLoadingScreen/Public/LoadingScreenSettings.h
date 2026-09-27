@@ -733,4 +733,8 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Layout")
 	FDualSidebarLayoutSettings DualSidebar;
 
+
+	void SetReadableFont(const FSlateFontInfo& Font);
+
+	FSlateFontInfo GetReadableFont(bool bHeading) const;
 };

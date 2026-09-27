@@ -163,4 +163,6 @@ public:
 	static inline bool IsWaitingForGameplayReady() { return bWaitForGameplayReady; }
 	static inline const FStrategicMapLoadingScreenData& GetStrategicMapLoadingScreenData() { return StrategicMapLoadingScreenData; }
 
+
+	float GetStrategicMapDisplayScale(const FVector2D& ViewSize, const FVector2D& SourceSize, const FVector4& GameRect, bool bAnchorToRight) const;
 };

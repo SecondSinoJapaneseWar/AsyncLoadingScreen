@@ -281,3 +281,13 @@ void UAsyncLoadingScreenLibrary::StopLoadingScreen()
 	}
 }
 
+
+float UAsyncLoadingScreenLibrary::GetStrategicMapDisplayScale(const FVector2D& ViewSize, const FVector2D& SourceSize, const FVector4& GameRect, bool bAnchorToRight) const
+{
+ if (ViewSize.X <= 0.0f || ViewSize.Y <= 0.0f || SourceSize.X <= 0.0f || SourceSize.Y <= 0.0f || GameRect.Z <= 0.0f || GameRect.W <= 0.0f)
+  return 0.0f;
+ const float RequiredWidth = bAnchorToRight ? SourceSize.X - GameRect.X : GameRect.X + GameRect.Z;
+ const float FillScale = FMath::Max(ViewSize.X / SourceSize.X, ViewSize.Y / (GameRect.W + 240.0f));
+ const float UncroppedScale = FMath::Min(ViewSize.X / RequiredWidth, ViewSize.Y / GameRect.W);
+ return FMath::Min(FillScale, UncroppedScale);
+}

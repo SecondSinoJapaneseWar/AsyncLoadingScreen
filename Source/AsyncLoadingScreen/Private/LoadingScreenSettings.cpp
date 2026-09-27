@@ -36,3 +36,23 @@ ULoadingScreenSettings::ULoadingScreenSettings(const FObjectInitializer& Initial
 #undef LOCTEXT_NAMESPACE
 
 
+
+void ULoadingScreenSettings::SetReadableFont(const FSlateFontInfo& Font)
+{
+	StartupLoadingScreen.LoadingWidget.Appearance.Font = Font;
+	StartupLoadingScreen.TipWidget.Appearance.Font = Font;
+	StartupLoadingScreen.LoadingCompleteTextSettings.Appearance.Font = Font;
+	DefaultLoadingScreen.LoadingWidget.Appearance.Font = Font;
+	DefaultLoadingScreen.TipWidget.Appearance.Font = Font;
+	DefaultLoadingScreen.LoadingCompleteTextSettings.Appearance.Font = Font;
+}
+
+FSlateFontInfo ULoadingScreenSettings::GetReadableFont(bool bHeading) const
+{
+	FSlateFontInfo Font = DefaultLoadingScreen.LoadingWidget.Appearance.Font;
+	if (bHeading)
+	
+		Font.Size = FMath::RoundToInt(Font.Size * 1.15f);
+		
+	return Font;
+}

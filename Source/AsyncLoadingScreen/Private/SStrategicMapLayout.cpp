@@ -19,6 +19,7 @@
 #include "Widgets/SLeafWidget.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
+#include "LoadingScreenSettings.h"
 
 #define LOCTEXT_NAMESPACE "StrategicMapLoadingScreen"
 
@@ -52,34 +53,12 @@ namespace StrategicMapLoadingScreen
 
 		// The gameplay rectangle is the protected coordinate frame. A single uniform
 		// scale keeps all of it visible; only the surrounding source buffer may crop.
-		const float Scale = FMath::Min(
-			ViewSize.X / GameWidthPixels,
-			ViewSize.Y / GameHeightPixels);
-		Result.DisplaySize = SourceSize * Scale;
-		const float GameWidth = GameWidthPixels * Scale;
-		const float GameHeight = GameHeightPixels * Scale;
-		const FVector2D SourceGameCenter(
-			static_cast<float>(SourceGameRect.X) + GameWidthPixels * 0.5f,
-			static_cast<float>(SourceGameRect.Y) + GameHeightPixels * 0.5f);
-		const float HalfGameWidth = GameWidth * 0.5f;
-		const float HalfGameHeight = GameHeight * 0.5f;
-		const float PreferredGameCenterX = bAnchorToRight
-			? ViewSize.X - (SourceSize.X - SourceGameCenter.X) * Scale
-			: SourceGameCenter.X * Scale;
-		const float GameCenterX = FMath::Clamp(
-			PreferredGameCenterX,
-			HalfGameWidth,
-			FMath::Max(HalfGameWidth, ViewSize.X - HalfGameWidth));
-		const float GameCenterY = ViewSize.Y * 0.5f;
-		Result.Origin = FVector2D(
-			GameCenterX - SourceGameCenter.X * Scale,
-			GameCenterY - SourceGameCenter.Y * Scale);
-		Result.GameRect = FSlateRect(
-			GameCenterX - HalfGameWidth,
-			GameCenterY - HalfGameHeight,
-			GameCenterX + HalfGameWidth,
-			GameCenterY + HalfGameHeight);
-		return Result;
+		const float Scale = GetDefault<UAsyncLoadingScreenLibrary>()->GetStrategicMapDisplayScale(ViewSize, SourceSize, SourceGameRect, bAnchorToRight);
+		 Result.DisplaySize = SourceSize * Scale;
+		 Result.Origin = FVector2D(bAnchorToRight ? ViewSize.X - Result.DisplaySize.X : 0.0f, (ViewSize.Y - Result.DisplaySize.Y) * 0.5f);
+		 const FVector2D GameOrigin = Result.Origin + FVector2D(SourceGameRect.X, SourceGameRect.Y) * Scale;
+		 Result.GameRect = FSlateRect(GameOrigin.X, GameOrigin.Y, GameOrigin.X + GameWidthPixels * Scale, GameOrigin.Y + GameHeightPixels * Scale);
+		 return Result;
 	}
 
 	class SStrategicMapBackdrop final : public SLeafWidget
@@ -147,25 +126,27 @@ namespace StrategicMapLoadingScreen
 			}
 
 			const float GameWidth = Placement.GameRect.Right - Placement.GameRect.Left;
-			const float Thickness = FMath::Clamp(GameWidth * 0.0035f, 2.0f, 6.0f);
-			const FLinearColor FrameColor(0.80f, 0.63f, 0.22f, 0.96f);
-
-			auto DrawFramePart = [&](const float X, const float Y, const float Width, const float Height)
-			{
-				if (Width <= 0.0f || Height <= 0.0f)
-				{
-					return;
-				}
-				FSlateDrawElement::MakeBox(
-					OutDrawElements,
-					LayerId + 2,
-					AllottedGeometry.ToPaintGeometry(
-						FVector2f(Width, Height),
-						FSlateLayoutTransform(FVector2f(X, Y))),
-					WhiteBrush,
-					ESlateDrawEffect::None,
-					FrameColor);
-			};
+						const float Thickness = 120.0f * GameWidth / GameViewportRectPixels.Z;
+						const FLinearColor FrameColor = FLinearColor::White;
+			
+						auto DrawFramePart = [&](const float X, const float Y, const float Width, const float Height, const bool bFog = false)
+						{
+							if (Width <= 0.0f || Height <= 0.0f)
+							{
+								return;
+							}
+							FSlateDrawElement::MakeBox(
+								OutDrawElements,
+								LayerId + 2,
+								AllottedGeometry.ToPaintGeometry(
+									FVector2f(Width, Height),
+									FSlateLayoutTransform(FVector2f(X, Y))),
+								WhiteBrush,
+								ESlateDrawEffect::None,
+								bFog ? FLinearColor(0.0f, 0.0f, 0.0f, 0.70f) : FrameColor);
+						};
+						DrawFramePart(0.0f, 0.0f, FMath::Max(0.0f, Placement.GameRect.Left - Thickness), ViewSize.Y, true);
+						DrawFramePart(Placement.GameRect.Right + Thickness, 0.0f, FMath::Max(0.0f, ViewSize.X - Placement.GameRect.Right - Thickness), ViewSize.Y, true);
 
 			// Four strips sit strictly outside the 4096x4096 gameplay rectangle.
 			DrawFramePart(
@@ -211,7 +192,7 @@ namespace StrategicMapLoadingScreen
 			[
 				SNew(STextBlock)
 				.Text(LOCTEXT("BriefingKicker", "OPERATIONAL BRIEFING / 战役简报"))
-				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 16))
+				.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 				.ColorAndOpacity(Brass)
 			]
 			+ SVerticalBox::Slot()
@@ -220,7 +201,7 @@ namespace StrategicMapLoadingScreen
 			[
 				SNew(STextBlock)
 				.Text(Data.PrimaryTitle)
-				.Font(FCoreStyle::GetDefaultFontStyle("Bold", 34))
+				.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(true))
 				.ColorAndOpacity(FLinearColor(0.93f, 0.88f, 0.73f, 1.0f))
 				.AutoWrapText(true)
 			]
@@ -237,7 +218,7 @@ namespace StrategicMapLoadingScreen
 			[
 				SNew(STextBlock)
 				.Text(Data.PrimaryBody)
-				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 22))
+				.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 				.ColorAndOpacity(FLinearColor(0.76f, 0.78f, 0.70f, 1.0f))
 				.AutoWrapText(true)
 			]
@@ -259,7 +240,7 @@ namespace StrategicMapLoadingScreen
 					{
 						return UAsyncLoadingScreenLibrary::GetLoadingStageText();
 					})
-					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 18))
+					.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 					.ColorAndOpacity(FLinearColor(0.88f, 0.81f, 0.58f, 1.0f))
 					.AutoWrapText(true)
 				]
@@ -273,7 +254,7 @@ namespace StrategicMapLoadingScreen
 						return FText::AsPercent(
 							UAsyncLoadingScreenLibrary::GetEstimatedLoadingProgress());
 					})
-					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 18))
+					.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 					.ColorAndOpacity(FLinearColor(0.88f, 0.81f, 0.58f, 1.0f))
 				]
 			]
@@ -286,7 +267,7 @@ namespace StrategicMapLoadingScreen
 				{
 					return UAsyncLoadingScreenLibrary::GetLoadingDetailText();
 				})
-				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 14))
+				.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 				.ColorAndOpacity(FLinearColor(0.65f, 0.69f, 0.64f, 1.0f))
 				.AutoWrapText(true)
 			]
@@ -324,11 +305,11 @@ namespace StrategicMapLoadingScreen
 				[
 					SNew(STextBlock)
 					.Text(LOCTEXT("LoadingBattlefield", "正在进入战场  /  LOADING THEATER"))
-					.Font(FCoreStyle::GetDefaultFontStyle("Bold", 18))
+					.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 					.ColorAndOpacity(FLinearColor(0.88f, 0.81f, 0.58f, 1.0f))
 				]
 			];
-
+		
 		return SNew(SBorder)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
 			.BorderBackgroundColor(FLinearColor::Transparent)
@@ -338,7 +319,7 @@ namespace StrategicMapLoadingScreen
 				.IsTitleSafe(true)
 				[
 					SNew(SDPIScaler)
-					.DPIScale(DpiScale)
+					.DPIScale(1.0f)
 					[
 						SNew(SScrollBox)
 						+ SScrollBox::Slot()
@@ -363,7 +344,7 @@ namespace StrategicMapLoadingScreen
 				.IsTitleSafe(true)
 				[
 					SNew(SDPIScaler)
-					.DPIScale(DpiScale)
+					.DPIScale(1.0f)
 					[
 						SNew(SVerticalBox)
 						+ SVerticalBox::Slot()
@@ -371,7 +352,7 @@ namespace StrategicMapLoadingScreen
 						[
 							SNew(STextBlock)
 							.Text(LOCTEXT("TimelineKicker", "THEATER CLOCK / 战区时序"))
-							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+							.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 							.ColorAndOpacity(FLinearColor(0.80f, 0.63f, 0.22f, 1.0f))
 							.AutoWrapText(true)
 						]
@@ -381,7 +362,7 @@ namespace StrategicMapLoadingScreen
 						[
 							SNew(STextBlock)
 							.Text(Data.SecondaryTitle)
-							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 26))
+							.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(true))
 							.ColorAndOpacity(FLinearColor(0.90f, 0.86f, 0.72f, 1.0f))
 							.AutoWrapText(true)
 						]
@@ -390,7 +371,7 @@ namespace StrategicMapLoadingScreen
 						[
 							SNew(STextBlock)
 							.Text(Data.SecondaryBody)
-							.Font(FCoreStyle::GetDefaultFontStyle("Regular", 18))
+							.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 							.ColorAndOpacity(FLinearColor(0.67f, 0.73f, 0.69f, 1.0f))
 							.AutoWrapText(true)
 						]
@@ -404,7 +385,7 @@ namespace StrategicMapLoadingScreen
 						[
 							SNew(STextBlock)
 							.Text(LOCTEXT("DirectBounds", "DIRECT BOUNDS\n4096 × 4096"))
-							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 14))
+							.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 							.ColorAndOpacity(FLinearColor(0.56f, 0.50f, 0.31f, 1.0f))
 							.AutoWrapText(true)
 						]
@@ -512,8 +493,8 @@ void SStrategicMapLayout::GetOutsideWidths(float& OutLeftWidth, float& OutRightW
 		BackgroundPixelSize,
 		GameViewportRectPixels,
 		bAnchorBackgroundToRight);
-	OutLeftWidth = FMath::Clamp(Placement.GameRect.Left, 0.0f, ViewSize.X);
-	OutRightWidth = FMath::Clamp(ViewSize.X - Placement.GameRect.Right, 0.0f, ViewSize.X);
+	 const float FrameWidth = 120.0f * (Placement.GameRect.Right - Placement.GameRect.Left) / GameViewportRectPixels.Z; OutLeftWidth = FMath::Clamp(Placement.GameRect.Left - FrameWidth , 0.0f, ViewSize.X);
+	OutRightWidth = FMath::Clamp(ViewSize.X - Placement.GameRect.Right - FrameWidth , 0.0f, ViewSize.X);
 }
 
 FOptionalSize SStrategicMapLayout::GetLeftPanelWidth() const
