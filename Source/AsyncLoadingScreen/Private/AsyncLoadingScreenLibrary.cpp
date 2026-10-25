@@ -15,6 +15,9 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeLock.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Rendering/SlateRenderer.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 int32 UAsyncLoadingScreenLibrary::DisplayBackgroundIndex = -1;
 int32 UAsyncLoadingScreenLibrary::DisplayTipTextIndex = -1;
@@ -160,63 +163,59 @@ void UAsyncLoadingScreenLibrary::StartLoadingScreen(
 
 void UAsyncLoadingScreenLibrary::BeginLoadingProgressTracking()
 {
-	const FString ProfileKey = StrategicMapLoadingScreenData.bAnchorBackgroundToRight
-		? TEXT("EastAsia")
-		: TEXT("Europe");
-	float HistoricalSeconds = ProfileKey == TEXT("EastAsia") ? 14.0f : 11.0f;
-	if (GConfig)
-	{
-		GConfig->GetFloat(
-			LoadingHistorySection,
-			*(ProfileKey + TEXT("AverageSeconds")),
-			HistoricalSeconds,
-			GGameUserSettingsIni);
-	}
+	
 
 	FScopeLock Lock(&LoadingProgressMutex);
 	bLoadingProgressTrackingActive = true;
-	LoadingHistoryKey = ProfileKey;
+	
 	LoadingStartedAtSeconds = FPlatformTime::Seconds();
-	LoadingExpectedDurationSeconds = FMath::Clamp(HistoricalSeconds, 2.0f, 120.0f);
-	LoadingReportedProgress = 0.02f;
-	LoadingStageText = FText::FromString(TEXT("正在载入战区地图"));
-	LoadingDetailText = FText::FromString(FString::Printf(
-		TEXT("依据历史记录预计约 %.1f 秒；正在解析地图包与依赖资源"),
-		LoadingExpectedDurationSeconds));
+	
+	LoadingReportedProgress = 0.0f;
+	LoadingStageText = NSLOCTEXT("AsyncLoadingScreen", "LoadingMapPackages","正在载入战区地图");
+	LoadingDetailText = NSLOCTEXT("AsyncLoadingScreen",
+		"LoadingRealWork", "正在读取地图包与依赖资源");
 }
 
 void UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
 	FText Stage,
 	FText Detail,
-	const float Progress)
+	 float Progress)
 {
-	FScopeLock Lock(&LoadingProgressMutex);
+	 { FScopeLock Lock(&LoadingProgressMutex);
 	if (!bLoadingProgressTrackingActive)
-	{
+	
 		return;
-	}
+	
 	LoadingStageText = MoveTemp(Stage);
 	LoadingDetailText = MoveTemp(Detail);
 	LoadingReportedProgress = FMath::Max(
 		LoadingReportedProgress,
-		FMath::Clamp(Progress, 0.0f, 0.99f));
+		FMath::Clamp(Progress, 0.0f, 0.99f)); UE_LOG(LogAsyncLoadingScreen, VeryVerbose, TEXT("LoadingProgress: %.3f | %s | %s"),
+					LoadingReportedProgress, *LoadingStageText.ToString(), *LoadingDetailText.ToString());
+			}
+			if (GIsEditor && IsInGameThread() && FSlateApplication::IsInitialized())
+			{
+				FSlateApplication& Slate = FSlateApplication::Get();
+				static double LastDrawTime = 0.0;
+				const double Now = FPlatformTime::Seconds();
+				if ( Now - LastDrawTime >= 1.0 / 30.0)
+				{
+					LastDrawTime = Now;
+					TRACE_CPUPROFILER_EVENT_SCOPE(LoadingScreenProgressDraw);
+					 const bool bWasTicking = Slate.IsTicking(); Slate.Tick(ESlateTickType::TimeAndWidgets );
+								if (!bWasTicking) Slate.GetRenderer()->EndFrame( );
+					Slate.GetRenderer()->Sync();
+				}
+			} 
 }
 
 float UAsyncLoadingScreenLibrary::GetEstimatedLoadingProgress()
 {
 	FScopeLock Lock(&LoadingProgressMutex);
-	if (!bLoadingProgressTrackingActive)
-	{
-		return 0.0f;
-	}
-	const float ElapsedSeconds = static_cast<float>(
-		FPlatformTime::Seconds() - LoadingStartedAtSeconds);
-	// During the opaque map-package load UE has no trustworthy item count. Use
-	// the learned duration only up to 70%; observable readiness stages own 70-100%.
-	const float TimeEstimate = FMath::Min(
-		0.70f,
-		0.70f * ElapsedSeconds / FMath::Max(LoadingExpectedDurationSeconds, 0.1f));
-	return FMath::Clamp(FMath::Max(LoadingReportedProgress, TimeEstimate), 0.0f, 1.0f);
+	// Return the progress reported by engine loading and gameplay readiness.
+	// Elapsed time does not advance the reported progress.
+	return bLoadingProgressTrackingActive ? LoadingReportedProgress : 0.0f;
+	
 }
 
 FText UAsyncLoadingScreenLibrary::GetLoadingStageText()

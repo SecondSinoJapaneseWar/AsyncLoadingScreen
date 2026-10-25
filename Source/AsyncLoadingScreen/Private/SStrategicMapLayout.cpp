@@ -251,8 +251,8 @@ namespace StrategicMapLoadingScreen
 					SNew(STextBlock)
 					.Text_Lambda([]
 					{
-						return FText::AsPercent(
-							UAsyncLoadingScreenLibrary::GetEstimatedLoadingProgress());
+						const float Progress = UAsyncLoadingScreenLibrary::GetEstimatedLoadingProgress();
+						return Progress > 0.0f ? FText::AsPercent(Progress) : FText::GetEmpty();
 					})
 					.Font(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false))
 					.ColorAndOpacity(FLinearColor(0.88f, 0.81f, 0.58f, 1.0f))
@@ -278,8 +278,8 @@ namespace StrategicMapLoadingScreen
 				SNew(SProgressBar)
 				.Percent_Lambda([]
 				{
-					return TOptional<float>(
-						UAsyncLoadingScreenLibrary::GetEstimatedLoadingProgress());
+					const float Progress = UAsyncLoadingScreenLibrary::GetEstimatedLoadingProgress();
+					return Progress > 0.0f ? TOptional<float>(Progress) : TOptional<float>();
 				})
 				.FillColorAndOpacity(Brass)
 			]
@@ -295,7 +295,7 @@ namespace StrategicMapLoadingScreen
 					SNew(SCircularThrobber)
 					.NumPieces(6)
 					.Period(0.75f)
-					.Radius(11.0f)
+					.Radius(GetDefault<ULoadingScreenSettings>()->GetReadableFont(false).Size * 1.5f)
 					.ColorAndOpacity(Brass)
 				]
 				+ SHorizontalBox::Slot()

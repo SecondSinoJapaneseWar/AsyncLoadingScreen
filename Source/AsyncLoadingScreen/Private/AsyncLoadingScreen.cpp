@@ -21,6 +21,9 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/Texture2D.h"
 #include "UObject/UObjectGlobals.h"
+#include "Misc/FeedbackContext.h"
+#include "Misc/SlowTask.h"
+#include "Misc/CoreDelegates.h"
 
 DEFINE_LOG_CATEGORY(LogAsyncLoadingScreen);
 
@@ -138,11 +141,13 @@ void FAsyncLoadingScreenModule::HandleEditorPreLoadMap(
 
 void FAsyncLoadingScreenModule::HandleEditorPostLoadMap(UWorld* LoadedWorld)
 {
-	if ((!LoadedWorld || LoadedWorld->WorldType == EWorldType::PIE)
-		&& !UAsyncLoadingScreenLibrary::IsWaitingForGameplayReady())
+	if (!LoadedWorld || LoadedWorld->WorldType == EWorldType::PIE)
+		{
+				FCoreDelegates::OnAsyncLoadingFlushUpdate.RemoveAll(this);
+				if ( !UAsyncLoadingScreenLibrary::IsWaitingForGameplayReady())
 	{
 		HideEditorLoadingScreen();
-	}
+	} } 
 }
 
 void FAsyncLoadingScreenModule::ShowEditorLoadingScreen(
@@ -168,7 +173,12 @@ void FAsyncLoadingScreenModule::ShowEditorLoadingScreen(
 				Viewports.AddUnique(WorldContext.GameViewport);
 			}
 		}
-	}
+	 }
+	
+		if (!FCoreDelegates::OnAsyncLoadingFlushUpdate.IsBoundToObject(this))
+		{
+			FCoreDelegates::OnAsyncLoadingFlushUpdate.AddRaw(
+				this, &FAsyncLoadingScreenModule::HandleLoadingFlushUpdate); }
 
 	const ULoadingScreenSettings* Settings = GetDefault<ULoadingScreenSettings>();
 	for (UGameViewportClient* Viewport : Viewports)
@@ -201,7 +211,7 @@ void FAsyncLoadingScreenModule::HideEditorLoadingScreen()
 			Viewport->RemoveViewportWidgetContent(Pair.Value.ToSharedRef());
 		}
 	}
-	EditorLoadingScreenWidgets.Reset();
+	 FCoreDelegates::OnAsyncLoadingFlushUpdate.RemoveAll(this); EditorLoadingScreenWidgets.Reset();
 }
 #endif
 
@@ -312,3 +322,24 @@ void FAsyncLoadingScreenModule::ShuffleMovies(TArray<FString>& MoviesList)
 #undef LOCTEXT_NAMESPACE
 	
 IMPLEMENT_MODULE(FAsyncLoadingScreenModule, AsyncLoadingScreen)
+
+void FAsyncLoadingScreenModule::HandleLoadingFlushUpdate()
+{
+	if ( GWarn && !GWarn ->GetScopeStack( ) .IsEmpty())
+		{
+	const FSlowTaskStack& Work = GWarn->GetScopeStack();
+	
+		UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
+			Work.Last()->GetCurrentMessage(),
+			FText::Format(NSLOCTEXT("AsyncLoadingScreen", "LoadingStageProgress", "本阶段进度：{0}"),
+				FText::AsPercent(Work.GetProgressFraction(Work.Num() - 1))),
+			0.70f * Work.GetProgressFraction(0));
+	} else
+		{
+			UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
+				NSLOCTEXT("AsyncLoadingScreen", "LoadingMapPackages", "正在载入战区地图"),
+				FText::Format(NSLOCTEXT("AsyncLoadingScreen", "LoadingPackagesRemaining", "剩余资源包：{0}"),
+					FText::AsNumber(GetNumAsyncPackages())),
+				0.0f);
+		} 
+}

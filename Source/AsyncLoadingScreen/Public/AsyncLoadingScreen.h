@@ -73,6 +73,8 @@ public:
 	/** Stops either the runtime movie player or the editor viewport fallback. */
 	void StopLoadingScreen();
 
+
+	void HandleLoadingFlushUpdate();
 private:
 	/**
 	 * Loading screen callback, it won't be called if we've already explicitly setup the loading screen
