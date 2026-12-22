@@ -31,46 +31,43 @@ DEFINE_LOG_CATEGORY(LogAsyncLoadingScreen);
 
 void FAsyncLoadingScreenModule::StartupModule()
 {
-	// This code will execute after your module is loaded into memory; the exact timing is specified in the .uplugin file per-module
-	if (!IsRunningDedicatedServer() && FSlateApplication::IsInitialized())
+	if (IsRunningDedicatedServer() || !FSlateApplication::IsInitialized())
 	{
-		const ULoadingScreenSettings* Settings = GetDefault<ULoadingScreenSettings>();
-				
-		if (IsMoviePlayerEnabled())
-		{
-			GetMoviePlayer()->OnPrepareLoadingScreen().AddRaw(this, &FAsyncLoadingScreenModule::PreSetupLoadingScreen);				
-		}
+		return;
+	}
 
+	if (IsMoviePlayerEnabled())
+	{
+		GetMoviePlayer()->OnPrepareLoadingScreen().AddRaw(this, &FAsyncLoadingScreenModule::PreSetupLoadingScreen);
+	}
+
+	FSlateApplication::Get().OnPreShutdown().AddRaw(this, &FAsyncLoadingScreenModule::StopLoadingScreen);
 #if WITH_EDITOR
-		FCoreUObjectDelegates::PreLoadMapWithContext.AddRaw(
-			this,
-			&FAsyncLoadingScreenModule::HandleEditorPreLoadMap);
-		FCoreUObjectDelegates::PostLoadMapWithWorld.AddRaw(
-			this,
-			&FAsyncLoadingScreenModule::HandleEditorPostLoadMap);
+	FCoreUObjectDelegates::PreLoadMapWithContext.AddRaw(this, &FAsyncLoadingScreenModule::HandleEditorPreLoadMap);
+	FCoreUObjectDelegates::PostLoadMapWithWorld.AddRaw(this, &FAsyncLoadingScreenModule::HandleEditorPostLoadMap);
 #endif
 
-		// Prepare the startup screen, the PreSetupLoadingScreen callback won't be called
-		// if we've already explicitly setup the loading screen
-		bIsStartupLoadingScreen = true;
-		SetupLoadingScreen(Settings->StartupLoadingScreen);
-	}	
+	bIsStartupLoadingScreen = true;
+	SetupLoadingScreen(GetDefault<ULoadingScreenSettings>()->StartupLoadingScreen);
 }
 
 void FAsyncLoadingScreenModule::ShutdownModule()
 {
-	// This function may be called during shutdown to clean up your module.  For modules that support dynamic reloading,
-	// we call this function before unloading the module.
 	if (!IsRunningDedicatedServer() && IsMoviePlayerEnabled())
 	{
 		GetMoviePlayer()->OnPrepareLoadingScreen().RemoveAll(this);
 	}
 
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().OnPreShutdown().RemoveAll(this);
+	}
+
 #if WITH_EDITOR
 	FCoreUObjectDelegates::PreLoadMapWithContext.RemoveAll(this);
 	FCoreUObjectDelegates::PostLoadMapWithWorld.RemoveAll(this);
-	HideEditorLoadingScreen();
 #endif
+	StopLoadingScreen();
 }
 
 bool FAsyncLoadingScreenModule::IsGameModule() const
@@ -80,51 +77,159 @@ bool FAsyncLoadingScreenModule::IsGameModule() const
 
 void FAsyncLoadingScreenModule::PreSetupLoadingScreen()
 {
-	const bool bIsEnableLoadingScreen = UAsyncLoadingScreenLibrary::GetIsEnableLoadingScreen();
-	if (bIsEnableLoadingScreen)
+	if (!UAsyncLoadingScreenLibrary::GetIsEnableLoadingScreen() || RuntimeLoadingScreenWidget)
 	{
-		const ULoadingScreenSettings* Settings = GetDefault<ULoadingScreenSettings>();
-		bIsStartupLoadingScreen = false;
-		SetupLoadingScreen(Settings->DefaultLoadingScreen);
-	}	
+		return;
+	}
+
+	const ULoadingScreenSettings* Settings = GetDefault<ULoadingScreenSettings>();
+	bIsStartupLoadingScreen = false;
+	SetupLoadingScreen(Settings->DefaultLoadingScreen);
 }
 
 void FAsyncLoadingScreenModule::StartLoadingScreen(
 	UGameViewportClient* TargetViewport)
 {
 	if (!UAsyncLoadingScreenLibrary::GetIsEnableLoadingScreen()
-		|| !UAsyncLoadingScreenLibrary::IsStrategicMapLoadingScreenEnabled())
+		|| !UAsyncLoadingScreenLibrary::IsStrategicMapLoadingScreenEnabled()
+		|| !FSlateApplication::IsInitialized()
+		|| RuntimeLoadingScreenWidget)
 	{
 		return;
 	}
+
+	if (!TargetViewport && GEngine)
+	{
+		TargetViewport = GEngine->GameViewport;
+	}
+
+	const TSharedPtr<SWindow> Owner = TargetViewport ? TargetViewport->GetWindow() : nullptr;
+	if (!Owner || !Owner->GetNativeWindow() || GSlateLoadingThreadId != 0)
+	{
+		return;
+	}
+
+	FSlateApplication& Slate = FSlateApplication::Get();
+	FSlateRenderer& Renderer = *Slate.GetRenderer();
+	const FSlateRect OwnerRect = Owner->GetClientRectInScreen();
+	const TSharedPtr<SViewport> Viewport = TargetViewport->GetGameViewportWidget();
+	const FSlateRect ViewportRect = Viewport
+		? Viewport->GetTickSpaceGeometry().GetLayoutBoundingRect()
+		: OwnerRect;
+	const FSlateRect Rect = ViewportRect.GetSize().GetMin() > 0.0f ? ViewportRect : OwnerRect;
+	const TSharedRef<SWindow> Window = SNew(SWindow)
+		.Type(EWindowType::Normal)
+		.CreateTitleBar(false)
+		.UseOSWindowBorder(false)
+		.AutoCenter(EAutoCenter::None)
+		.SaneWindowPlacement(false)
+		.SizingRule(ESizingRule::FixedSize)
+		.ScreenPosition(Rect.GetTopLeft())
+		.ClientSize(Rect.GetSize());
+
+	const TSharedRef<FGenericWindowDefinition> Definition = MakeShared<FGenericWindowDefinition>();
+	Definition->Type = EWindowType::Normal;
+	Definition->ActivationPolicy = EWindowActivationPolicy::Never;
+	Definition->XDesiredPositionOnScreen = Rect.Left;
+	Definition->YDesiredPositionOnScreen = Rect.Top;
+	Definition->WidthDesiredOnScreen = Rect.Right - Rect.Left;
+	Definition->HeightDesiredOnScreen = Rect.Bottom - Rect.Top;
+	Definition->Opacity = 1.0f;
+
+	const TSharedPtr<GenericApplication> PlatformApplication = Slate.GetPlatformApplication();
+	const TSharedRef<FGenericWindow> NativeWindow = PlatformApplication->MakeWindow();
+	Window->SetNativeWindow(NativeWindow);
+	PlatformApplication->InitializeWindow(NativeWindow, Definition, Owner->GetNativeWindow(), false);
+	Window->SetCachedScreenPosition(Rect.GetTopLeft());
+	Window->SetCachedSize(Rect.GetSize());
+	Renderer.CreateViewport(Window);
 
 	bIsStartupLoadingScreen = false;
-	const ULoadingScreenSettings* Settings = GetDefault<ULoadingScreenSettings>();
-	if (IsMoviePlayerEnabled())
-	{
-		SetupLoadingScreen(Settings->DefaultLoadingScreen);
-		GetMoviePlayer()->PlayMovie();
-		return;
-	}
-
-#if WITH_EDITOR
 	UAsyncLoadingScreenLibrary::BeginLoadingProgressTracking();
-	ShowEditorLoadingScreen(TargetViewport);
-#else
-	(void)TargetViewport;
-#endif
+	Window->SetContent(SNew(SStrategicMapLayout, GetDefault<ULoadingScreenSettings>()->DefaultLoadingScreen));
+	const FDelegateHandle OwnerClosing = Slate.OnWindowBeingDestroyed().AddLambda(
+		[this, OwnerWindow = Owner.Get()](const SWindow& ClosingWindow)
+		{
+			if (&ClosingWindow == OwnerWindow)
+			{
+				StopLoadingScreen();
+			}
+		});
+	const FDelegateHandle OwnerResized = Slate.OnRegularWindowMovedOrResized().AddLambda(
+		[Window, OwnerWindow = Owner.Get(), Insets = FMargin(Rect.Left - OwnerRect.Left, Rect.Top - OwnerRect.Top,
+			OwnerRect.Right - Rect.Right, OwnerRect.Bottom - Rect.Bottom), &Renderer](TSharedRef<SWindow> ChangedWindow)
+		{
+			if (&ChangedWindow.Get() == OwnerWindow)
+			{
+				FScopeLock Lock(Renderer.GetResourceCriticalSection());
+				FSlateRect UpdatedRect = ChangedWindow->GetClientRectInScreen();
+				UpdatedRect.Left += Insets.Left;
+				UpdatedRect.Top += Insets.Top;
+				UpdatedRect.Right -= Insets.Right;
+				UpdatedRect.Bottom -= Insets.Bottom;
+				Window->ReshapeWindow(UpdatedRect);
+				Renderer.RequestResize(Window, FMath::RoundToInt(UpdatedRect.Right - UpdatedRect.Left),
+					FMath::RoundToInt(UpdatedRect.Bottom - UpdatedRect.Top));
+			}
+		});
+
+	const TSharedRef<FEventRef> Stop = MakeShared<FEventRef>(EEventMode::ManualReset);
+	const TSharedRef<FThread> DrawingThread = MakeShared<FThread>(TEXT("StrategicLoadingSlate"), [Window, Stop, &Slate]
+	{
+		FTaskTagScope SlateThreadScope(ETaskTag::ESlateThread);
+		FPlatformAtomics::InterlockedExchange(reinterpret_cast<volatile int32*>(&GSlateLoadingThreadId),
+			FPlatformTLS::GetCurrentThreadId());
+		double FrameStart;
+		do
+		{
+			FrameStart = FPlatformTime::Seconds();
+			TRACE_CPUPROFILER_EVENT_SCOPE(StrategicLoadingDraw);
+			Slate.ForceRedrawWindow(Window);
+		}
+		while (!(*Stop)->Wait(FTimespan::FromSeconds(FMath::Max(0.0,
+			FrameStart + 1.0 / 60.0 - FPlatformTime::Seconds()))));
+		FPlatformAtomics::InterlockedExchange(reinterpret_cast<volatile int32*>(&GSlateLoadingThreadId), 0);
+	}, TPri_AboveNormal);
+
+	struct FLoadingScreenLifetime
+	{
+		explicit FLoadingScreenLifetime(TUniqueFunction<void()> InRelease)
+			: Release(MoveTemp(InRelease))
+		{
+		}
+
+		~FLoadingScreenLifetime()
+		{
+			Release();
+		}
+
+		TUniqueFunction<void()> Release;
+	};
+
+	const auto Lifetime = MakeShared<FLoadingScreenLifetime>(
+		[Window, Stop, DrawingThread, OwnerClosing, OwnerResized, &Slate, &Renderer]
+		{
+			(*Stop)->Trigger();
+			DrawingThread->Join();
+			Slate.OnWindowBeingDestroyed().Remove(OwnerClosing);
+			Slate.OnRegularWindowMovedOrResized().Remove(OwnerResized);
+			Window->HideWindow();
+			Renderer.OnWindowDestroyed(Window);
+			Window->GetNativeWindow()->Destroy();
+		});
+	RuntimeLoadingScreenWidget = TSharedPtr<SWidget>(Lifetime, &Window.Get());
+	FCoreDelegates::OnAsyncLoadingFlushUpdate.AddRaw(this, &FAsyncLoadingScreenModule::HandleLoadingFlushUpdate);
+	NativeWindow->Show();
 }
 
 void FAsyncLoadingScreenModule::StopLoadingScreen()
 {
+	FCoreDelegates::OnAsyncLoadingFlushUpdate.RemoveAll(this);
+	RuntimeLoadingScreenWidget.Reset();
 	if (IsMoviePlayerEnabled())
 	{
 		GetMoviePlayer()->StopMovie();
 	}
-
-#if WITH_EDITOR
-	HideEditorLoadingScreen();
-#endif
 }
 
 #if WITH_EDITOR
@@ -250,19 +355,6 @@ void FAsyncLoadingScreenModule::SetupLoadingScreen(const FALoadingScreenSettings
 	LoadingScreen.MoviePaths = MoviesList;
 	LoadingScreen.PlaybackType = LoadingScreenSettings.PlaybackType;
 
-	// Map-package loading completes before gameplay BeginPlay/streaming work has
-	// necessarily settled. Strategic transitions therefore remain on the movie
-	// player while the new world ticks, and gameplay explicitly releases them.
-	if (!bIsStartupLoadingScreen
-		&& UAsyncLoadingScreenLibrary::IsWaitingForGameplayReady())
-	{
-		UAsyncLoadingScreenLibrary::BeginLoadingProgressTracking();
-		LoadingScreen.bAutoCompleteWhenLoadingCompletes = false;
-		LoadingScreen.bWaitForManualStop = true;
-		LoadingScreen.bAllowEngineTick = true;
-		LoadingScreen.bMoviesAreSkippable = false;
-	}
-
 	if (LoadingScreenSettings.bShowWidgetOverlay)
 	{
 		if (LoadingScreenSettings.bAllowInEarlyStartup)
@@ -325,21 +417,35 @@ IMPLEMENT_MODULE(FAsyncLoadingScreenModule, AsyncLoadingScreen)
 
 void FAsyncLoadingScreenModule::HandleLoadingFlushUpdate()
 {
-	if ( GWarn && !GWarn ->GetScopeStack( ) .IsEmpty())
+	static double LastUpdate = 0.0;
+	const double Now = FPlatformTime::Seconds();
+	if (Now - LastUpdate < 1.0 / 30.0)
+	{
+		return;
+	}
+	LastUpdate = Now;
+
+	if (UAsyncLoadingScreenLibrary::GetReportedLoadingProgress() <= 0.70f)
+	{
+		if (GWarn && !GWarn->GetScopeStack().IsEmpty())
 		{
-	const FSlowTaskStack& Work = GWarn->GetScopeStack();
-	
-		UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
-			Work.Last()->GetCurrentMessage(),
-			FText::Format(NSLOCTEXT("AsyncLoadingScreen", "LoadingStageProgress", "本阶段进度：{0}"),
-				FText::AsPercent(Work.GetProgressFraction(Work.Num() - 1))),
-			0.70f * Work.GetProgressFraction(0));
-	} else
+			const FSlowTaskStack& Work = GWarn->GetScopeStack();
+			UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
+				Work.Last()->GetCurrentMessage(),
+				FText::Format(NSLOCTEXT("AsyncLoadingScreen", "LoadingStageProgress", "本阶段进度：{0}"),
+					FText::AsPercent(Work.GetProgressFraction(Work.Num() - 1))),
+				0.70f * Work.GetProgressFraction(0));
+		}
+		else
 		{
+			const int32 PendingPackages = GetNumAsyncPackages();
 			UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
 				NSLOCTEXT("AsyncLoadingScreen", "LoadingMapPackages", "正在载入战区地图"),
-				FText::Format(NSLOCTEXT("AsyncLoadingScreen", "LoadingPackagesRemaining", "剩余资源包：{0}"),
-					FText::AsNumber(GetNumAsyncPackages())),
+				PendingPackages > 0
+					? FText::Format(NSLOCTEXT("AsyncLoadingScreen", "LoadingPackagesRemaining", "剩余资源包：{0}"),
+						FText::AsNumber(PendingPackages))
+					: NSLOCTEXT("AsyncLoadingScreen", "LoadingRealWork", "正在读取地图包与依赖资源"),
 				0.0f);
-		} 
+		}
+	}
 }

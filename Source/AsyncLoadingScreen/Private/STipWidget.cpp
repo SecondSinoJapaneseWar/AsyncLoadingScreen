@@ -7,6 +7,7 @@
  ************************************************************************************/
 
 #include "STipWidget.h"
+#include "SLoadingScreenText.h"
 #include "LoadingScreenSettings.h"
 #include "Widgets/Text/STextBlock.h"
 #include "AsyncLoadingScreenLibrary.h"
@@ -22,7 +23,14 @@ int32 STipWidget::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeome
 		{
 			int32 TipIndex = FMath::RandRange(0, TipText.Num() - 1);
 
-			StaticCastSharedRef<STextBlock>(TipWidget)->SetText(TipText[TipIndex]);
+			if (LoadingScreenText::NeedsPreparation())
+			{
+				StaticCastSharedRef<LoadingScreenText::SPreparedText>(TipWidget)->SelectVariant(TipIndex);
+			}
+			else
+			{
+				StaticCastSharedRef<STextBlock>(TipWidget)->SetText(TipText[TipIndex]);
+			}
 
 			TotalDeltaTime = 0.0f;
 		}
@@ -48,6 +56,25 @@ void STipWidget::Construct(const FArguments& InArgs, const FTipSettings& Setting
 				// A manually chosen tip stays on screen; disable the random interval refresh
 				Interval = 0.0f;
 			}
+		}
+
+		if (LoadingScreenText::NeedsPreparation())
+		{
+			TArray<LoadingScreenText::FPreparedTextPtr> PreparedTips;
+			PreparedTips.Reserve(TipText.Num());
+			for (const FText& Tip : TipText)
+			{
+				PreparedTips.Add(LoadingScreenText::Prepare(Tip, Settings.Appearance.Font, Settings.TipWrapAt));
+			}
+			ChildSlot
+			[
+				TipWidget = SNew(LoadingScreenText::SPreparedText)
+					.Variants(MoveTemp(PreparedTips))
+					.VariantIndex(TipIndex)
+					.Color(Settings.Appearance.ColorAndOpacity)
+					.Justification(Settings.Appearance.Justification)
+			];
+			return;
 		}
 
 		ChildSlot

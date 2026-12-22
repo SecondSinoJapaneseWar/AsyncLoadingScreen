@@ -8,6 +8,7 @@
 
 
 #include "AsyncLoadingScreenLibrary.h"
+#include "SLoadingScreenText.h"
 #include "AsyncLoadingScreen.h"
 #include "MoviePlayer.h"
 #include "Engine/Engine.h"
@@ -63,14 +64,7 @@ void UAsyncLoadingScreenLibrary::SetDisplayBackgroundIndex(int32 BackgroundIndex
 				4096.0f,
 				4096.0f,
 				!bEurope,
-				FText::FromString(bEurope ? TEXT("欧洲战区 · PVE 1939") : TEXT("东亚战区 · PVE-R 1936")),
-				FText::FromString(bEurope
-					? TEXT("正在建立欧洲战场。游戏场景保持 4096×4096 原始比例；右侧扩展区显示行动简报与载入状态。\n\n目标地图：/Game/Map/Europe/64")
-					: TEXT("正在建立东亚战场。游戏场景保持 4096×4096 原始比例；左侧扩展区显示行动简报与载入状态。\n\n目标地图：/Game/Map/EastAsia/64")),
-				FText::FromString(bEurope ? TEXT("1939 · EUROPE") : TEXT("1936 · EAST ASIA")),
-				FText::FromString(bEurope
-					? TEXT("1939.01.01  战役开局\n1939.09.01  战争爆发\n\n法国城市将按威胁异步评估防线。")
-					: TEXT("1936.01.01  战役开局\n1937.07.07  敌对生效\n\n中日初始中立，城市与席位沿用地标 Team Index。")));
+				FText::GetEmpty(), FText::GetEmpty(), FText::GetEmpty(), FText::GetEmpty());
 			return;
 		}
 	}
@@ -163,17 +157,26 @@ void UAsyncLoadingScreenLibrary::StartLoadingScreen(
 
 void UAsyncLoadingScreenLibrary::BeginLoadingProgressTracking()
 {
-	
+	const FString HistoryKey = FString::Printf(TEXT("Strategic.%s."), *GetNameSafe(StrategicMapLoadingScreenData.Background));
+	float ExpectedDurationSeconds = 12.0f;
+	if (GConfig)
+	{
+		GConfig->GetFloat(LoadingHistorySection, *(HistoryKey + TEXT("AverageSeconds")),
+			ExpectedDurationSeconds, GGameUserSettingsIni);
+	}
+
+	const FText Stage = NSLOCTEXT("AsyncLoadingScreen", "LoadingMapPackages", "正在载入战区地图");
+	const FText Detail = NSLOCTEXT("AsyncLoadingScreen", "LoadingRealWork", "正在读取地图包与依赖资源");
+	LoadingScreenText::PrepareProgress(Stage, Detail);
 
 	FScopeLock Lock(&LoadingProgressMutex);
 	bLoadingProgressTrackingActive = true;
-	
+	LoadingHistoryKey = HistoryKey;
 	LoadingStartedAtSeconds = FPlatformTime::Seconds();
-	
+	LoadingExpectedDurationSeconds = FMath::Max(ExpectedDurationSeconds, 1.0f);
 	LoadingReportedProgress = 0.0f;
-	LoadingStageText = NSLOCTEXT("AsyncLoadingScreen", "LoadingMapPackages","正在载入战区地图");
-	LoadingDetailText = NSLOCTEXT("AsyncLoadingScreen",
-		"LoadingRealWork", "正在读取地图包与依赖资源");
+	LoadingStageText = Stage;
+	LoadingDetailText = Detail;
 }
 
 void UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
@@ -181,41 +184,46 @@ void UAsyncLoadingScreenLibrary::UpdateLoadingProgress(
 	FText Detail,
 	 float Progress)
 {
-	 { FScopeLock Lock(&LoadingProgressMutex);
-	if (!bLoadingProgressTrackingActive)
-	
-		return;
-	
-	LoadingStageText = MoveTemp(Stage);
-	LoadingDetailText = MoveTemp(Detail);
-	LoadingReportedProgress = FMath::Max(
-		LoadingReportedProgress,
-		FMath::Clamp(Progress, 0.0f, 0.99f)); UE_LOG(LogAsyncLoadingScreen, VeryVerbose, TEXT("LoadingProgress: %.3f | %s | %s"),
-					LoadingReportedProgress, *LoadingStageText.ToString(), *LoadingDetailText.ToString());
-			}
-			if (GIsEditor && IsInGameThread() && FSlateApplication::IsInitialized())
-			{
-				FSlateApplication& Slate = FSlateApplication::Get();
-				static double LastDrawTime = 0.0;
-				const double Now = FPlatformTime::Seconds();
-				if ( Now - LastDrawTime >= 1.0 / 30.0)
-				{
-					LastDrawTime = Now;
-					TRACE_CPUPROFILER_EVENT_SCOPE(LoadingScreenProgressDraw);
-					 const bool bWasTicking = Slate.IsTicking(); Slate.Tick(ESlateTickType::TimeAndWidgets );
-								if (!bWasTicking) Slate.GetRenderer()->EndFrame( );
-					Slate.GetRenderer()->Sync();
-				}
-			} 
+	{
+		FScopeLock Lock(&LoadingProgressMutex);
+		if (!bLoadingProgressTrackingActive)
+		{
+			return;
+		}
+
+		LoadingStageText = Stage;
+		LoadingDetailText = Detail;
+		LoadingReportedProgress = FMath::Max(LoadingReportedProgress, FMath::Clamp(Progress, 0.0f, 0.99f));
+		UE_LOG(LogAsyncLoadingScreen, VeryVerbose, TEXT("LoadingProgress: %.3f | %s | %s"),
+			LoadingReportedProgress, *LoadingStageText.ToString(), *LoadingDetailText.ToString());
+	}
+	LoadingScreenText::PrepareProgress(Stage, Detail);
 }
 
 float UAsyncLoadingScreenLibrary::GetEstimatedLoadingProgress()
 {
 	FScopeLock Lock(&LoadingProgressMutex);
-	// Return the progress reported by engine loading and gameplay readiness.
-	// Elapsed time does not advance the reported progress.
-	return bLoadingProgressTrackingActive ? LoadingReportedProgress : 0.0f;
-	
+	if (!bLoadingProgressTrackingActive)
+	{
+		return LoadingReportedProgress;
+	}
+
+	static double PreviousSampleAt = 0.0;
+	static float DisplayedProgress = 0.0f;
+	if (PreviousSampleAt < LoadingStartedAtSeconds)
+	{
+		PreviousSampleAt = LoadingStartedAtSeconds;
+		DisplayedProgress = 0.0f;
+	}
+
+	const double Now = FPlatformTime::Seconds();
+	const float Elapsed = static_cast<float>(Now - LoadingStartedAtSeconds);
+	const float TimeFraction = Elapsed / (Elapsed + 0.25f * LoadingExpectedDurationSeconds);
+	const float Target = FMath::Lerp(LoadingReportedProgress, 0.99f, TimeFraction);
+	DisplayedProgress = FMath::FInterpConstantTo(
+		DisplayedProgress, Target, static_cast<float>(Now - PreviousSampleAt), 0.85f);
+	PreviousSampleAt = Now;
+	return DisplayedProgress;
 }
 
 FText UAsyncLoadingScreenLibrary::GetLoadingStageText()
@@ -234,6 +242,8 @@ void UAsyncLoadingScreenLibrary::StopLoadingScreen()
 {
 	FString CompletedHistoryKey;
 	float CompletedSeconds = 0.0f;
+	FText CompletedStage;
+	FText CompletedDetail;
 	{
 		FScopeLock Lock(&LoadingProgressMutex);
 		if (bLoadingProgressTrackingActive)
@@ -242,10 +252,15 @@ void UAsyncLoadingScreenLibrary::StopLoadingScreen()
 			CompletedSeconds = static_cast<float>(
 				FPlatformTime::Seconds() - LoadingStartedAtSeconds);
 			LoadingReportedProgress = 1.0f;
-			LoadingStageText = FText::FromString(TEXT("战区已就绪"));
-			LoadingDetailText = FText::FromString(TEXT("正在部署指挥界面"));
+			LoadingStageText = CompletedStage = NSLOCTEXT("AsyncLoadingScreen", "LoadingBattlefieldReady", "战区已就绪");
+			LoadingDetailText = CompletedDetail = NSLOCTEXT("AsyncLoadingScreen", "LoadingDeployCommandUI", "正在部署指挥界面");
 			bLoadingProgressTrackingActive = false;
 		}
+	}
+
+	if (!CompletedHistoryKey.IsEmpty())
+	{
+		LoadingScreenText::PrepareProgress(CompletedStage, CompletedDetail);
 	}
 
 	if (GConfig && !CompletedHistoryKey.IsEmpty() && CompletedSeconds > 0.0f)

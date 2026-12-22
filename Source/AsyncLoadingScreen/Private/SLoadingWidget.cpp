@@ -7,6 +7,7 @@
  ************************************************************************************/
 
 #include "SLoadingWidget.h"
+#include "SLoadingScreenText.h"
 #include "Widgets/Images/SImage.h"
 #include "Slate/DeferredCleanupSlateBrush.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -133,6 +134,15 @@ EVisibility SLoadingWidget::GetLoadingWidgetVisibility() const
 
 TSharedRef<SWidget> SLoadingWidget::MakeLoadingTextWidget(const FLoadingWidgetSettings& Settings)
 {
+	if (LoadingScreenText::NeedsPreparation())
+	{
+		return SNew(LoadingScreenText::SPreparedText)
+			.Text(LoadingScreenText::Prepare(Settings.LoadingText, Settings.Appearance.Font))
+			.Color(Settings.Appearance.ColorAndOpacity)
+			.Justification(Settings.Appearance.Justification)
+			.Visibility(Settings.LoadingText.IsEmpty() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible);
+	}
+
 	// Collapse the text so it takes no space when it is empty
 	return SNew(STextBlock)
 		.Visibility(Settings.LoadingText.IsEmpty() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible)

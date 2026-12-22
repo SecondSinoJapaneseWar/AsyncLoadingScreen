@@ -165,4 +165,12 @@ public:
 
 
 	float GetStrategicMapDisplayScale(const FVector2D& ViewSize, const FVector2D& SourceSize, const FVector4& GameRect, bool bAnchorToRight) const;
+
+    static float GetReportedLoadingProgress()
+	{
+		LoadingProgressMutex.Lock();
+		const float Progress = LoadingReportedProgress;
+		LoadingProgressMutex.Unlock();
+		return Progress;
+	};
 };

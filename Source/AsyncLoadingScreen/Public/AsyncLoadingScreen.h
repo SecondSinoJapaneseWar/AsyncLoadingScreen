@@ -105,4 +105,8 @@ private:
 private:
 
 	bool bIsStartupLoadingScreen = false;
+
+    TSharedPtr<SWidget> RuntimeLoadingScreenWidget;
+
+    FDelegateHandle MoviePlaybackFinishedHandle;
 };
